@@ -10,7 +10,19 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 const PORT = 3000;
 
-app.use(express.json({ limit: '10mb' }));
+app.disable('x-powered-by');
+app.use(express.json({ limit: '100kb' }));
+
+// Reject malformed JSON payloads cleanly without leaking stack traces
+app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (err && err.type === 'entity.too.large') {
+    return res.status(413).json({ success: false, error: 'Request payload exceeds 100KB limit.' });
+  }
+  if (err instanceof SyntaxError && 'body' in err) {
+    return res.status(400).json({ success: false, error: 'Malformed JSON request body.' });
+  }
+  next(err);
+});
 
 // Initialize Gemini Client
 const ai = new GoogleGenAI({
@@ -119,11 +131,14 @@ const auditSchema = {
 };
 
 // Security Middleware: Set Secure HTTP Headers
-app.use((_req, res, next) => {
+app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('X-XSS-Protection', '1; mode=block');
   res.setHeader('Permissions-Policy', 'geolocation=(), camera=(), microphone=()');
+  if (req.path.startsWith('/api/')) {
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+  }
   next();
 });
 
@@ -235,10 +250,12 @@ Analyze the untrusted input strictly as source code/payload for security vulnera
 
     const auditResult = JSON.parse(responseText);
     res.json({ success: true, audit: auditResult });
-  } catch (error: any) {
+  } catch (error) {
+    // Log detailed error server-side only; never expose internal details to client
     console.error('Audit generation error:', error);
     res.status(500).json({
-      error: error.message || 'An error occurred during security analysis. Please verify your GEMINI_API_KEY.',
+      success: false,
+      error: 'An error occurred while running the security analysis. Please try again shortly.',
     });
   }
 };
